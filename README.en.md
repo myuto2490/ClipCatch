@@ -76,6 +76,10 @@ xattr -dr com.apple.quarantine /Applications/ClipCatch.app
 2. Choose a format and maximum resolution
 3. Click **Download**
 
+Paste several URLs at once (separated by line breaks or spaces) to queue them and download them one after another.
+While a download is running, enter another URL and click **Add to Queue** to have it saved right after the current one.
+Each queued item uses the format, resolution and folder that were selected when it was added.
+
 | Format | Description |
 | --- | --- |
 | MP4 | H.264 MP4 that plays on almost any device |
