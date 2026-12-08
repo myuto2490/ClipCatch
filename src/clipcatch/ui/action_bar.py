@@ -75,6 +75,7 @@ class ActionBar(QWidget):
         layout.addLayout(row)
 
         controller.changed.connect(self.refresh)
+        controller.queue_changed.connect(self.refresh)
         theme.notifier().changed.connect(self.refresh)
         self.refresh()
 
@@ -102,9 +103,9 @@ class ActionBar(QWidget):
 
         self.cancel.setVisible(busy)
         self.start.setText(
-            tr("ダウンロード中…", "Downloading…") if busy else tr("ダウンロード", "Download")
+            tr("キューに追加", "Add to Queue") if busy else tr("ダウンロード", "Download")
         )
-        self.start.setEnabled(c.can_start_download)
+        self.start.setEnabled(c.can_enqueue if busy else c.can_start_download)
         if not c.toolchain.ytdlp.ready and not busy:
             self.start.setToolTip(tr("yt-dlp を準備しています…", "Preparing yt-dlp…"))
         else:
@@ -125,5 +126,8 @@ class ActionBar(QWidget):
             text = f"{c.progress.fraction * 100:.1f}%  ·  {text}"
         if c.playlist_position and c.phase.is_busy:
             index, count = c.playlist_position
+            text = f"[{index}/{count}]  {text}"
+        if position := c.queue_position:
+            index, count = position
             text = f"[{index}/{count}]  {text}"
         return text

@@ -76,6 +76,10 @@ xattr -dr com.apple.quarantine /Applications/ClipCatch.app
 2. 形式と最大解像度を選ぶ
 3. **ダウンロード** を押す
 
+複数の URL（改行やスペース区切り）をまとめて貼り付けると、キューに入れて 1 件ずつ順にダウンロードします。
+ダウンロード中も URL を入れて **キューに追加** を押せば、今の分が終わったあとに続けて保存します。
+形式・解像度・保存先はキューに入れた時点の設定が使われます。
+
 | 形式 | 内容 |
 | --- | --- |
 | MP4 | H.264 の MP4。ほとんどの機器でそのまま再生できます |
@@ -176,7 +180,7 @@ Developer ID で署名・公証する場合は `MACOS_SIGN_IDENTITY` と `MACOS_
 ### リリース
 
 1. `src/clipcatch/__init__.py` の `__version__` と [CHANGELOG.md](CHANGELOG.md) を更新する
-2. `v<バージョン>` のタグを push する（例: `git tag -a v0.1.0 -m "ClipCatch 0.1.0" && git push origin v0.1.0`）
+2. `v<バージョン>` のタグを push する（例: `git tag -a v0.2.0 -m "ClipCatch 0.2.0" && git push origin v0.2.0`）
 3. GitHub Actions が Apple シリコン・Intel・Windows 向けの配布物を作り、起動確認が通ればリリースを公開する
 
 リリースは所有者本人の名前で作るため、GitHub の自動トークンではなく所有者の個人用アクセストークンを使います。

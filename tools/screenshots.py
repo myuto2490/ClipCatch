@@ -22,8 +22,11 @@ sys.path.insert(0, str(ROOT / "src"))
 from PySide6.QtCore import QCoreApplication, QDeadlineTimer, QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-# Blender Foundation の短編映画（CC BY 3.0）
+# Blender Foundation の短編映画（CC BY 3.0）。1 本目をダウンロード中に、
+# 2 本目を入力欄でプレビューしている場面を撮る（キューの使い方が一目で分かるように）。
 SAMPLE_URL = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+NEXT_URL = "https://www.youtube.com/watch?v=eRsGyueVLvQ"
+QUEUED_URL = "https://www.youtube.com/watch?v=R6MlUcmOul8"
 OUT = ROOT / "docs"
 
 
@@ -60,7 +63,7 @@ def main() -> None:
                 )
                 controller = AppController(Settings(store))
                 window = MainWindow(controller)
-                window.resize(640, 720)
+                window.resize(640, 820)
                 window.show()
                 controller.bootstrap()
                 spin(
@@ -68,8 +71,16 @@ def main() -> None:
                 )
                 controller.set_url(SAMPLE_URL)
                 spin(lambda c=controller: c.media_info or c.metadata_error, 90_000)
+                controller.add_urls()  # プレビュー済みのタイトルでキューに入る
+                controller.add_urls(QUEUED_URL)
+                # 撮影用に「2 件のうち 1 件目を実行中」の状態を作る
+                controller._current = controller.queue.take_next()
+                controller._run_started = 1
+                controller.set_url(NEXT_URL)
+                spin(lambda c=controller: c.media_info or c.metadata_error, 90_000)
                 spin(lambda: False, 3000)  # サムネイルの読み込み待ち
 
+                controller.queue_changed.emit()
                 controller.phase = Phase.DOWNLOADING
                 controller.progress = TransferProgress(
                     fraction=0.62,
@@ -86,6 +97,8 @@ def main() -> None:
                 window.grab().save(str(OUT / name))
                 print(OUT / name)
                 controller.phase = Phase.IDLE
+                controller._current = None
+                controller.queue.clear_waiting()
                 window.close()
                 window.deleteLater()
 

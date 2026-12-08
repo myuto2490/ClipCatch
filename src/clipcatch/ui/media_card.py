@@ -151,6 +151,8 @@ class MediaCard(QWidget):
         while self.badges.count():
             item = self.badges.takeAt(0)
             if item.widget():
+                # 削除はイベントループに戻ってからなので、それまで左上に残って見えないよう先に隠す
+                item.widget().hide()
                 item.widget().deleteLater()
         for badge in badges:
             self.badges.addWidget(badge)
