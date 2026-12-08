@@ -51,6 +51,10 @@ class QueuePanel(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # カードの角丸の外側にスクロール領域の地の色が出ないよう、背景を透明にする
+        self.scroll.setStyleSheet(
+            "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -73,6 +77,7 @@ class QueuePanel(QWidget):
         position = scrollbar.value()
         previous = self.scroll.takeWidget()
         if previous is not None:
+            previous.hide()
             previous.deleteLater()
         card = Card()
         for item in items:
