@@ -6,11 +6,22 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 
 - ダウンロードのキュー: 複数の URL をまとめて貼り付け・ドロップすると、順にダウンロード
 - ダウンロード中も URL をキューに追加でき、今の分が終わると続けて開始
 - キューの一覧で、待ちの取り消し・失敗したものの再試行・完了分の消去ができる
+
+### Changed
+
+- ダウンロード中も形式と最大解像度を変更できるように（キューに入れた時点の設定で保存）
+- 失敗した URL があっても次へ進み、最後に「N 件中 M 件が失敗」とまとめて知らせる
+
+### Fixed
+
+- 動画情報を切り替えたとき、古いバッジがカードの左上に一瞬重なって見えることがあった
 
 ## [0.1.0] - 2026-10-10
 
@@ -33,5 +44,6 @@
 - macOS 用 .dmg（Apple シリコン / Intel）と Windows 用インストーラ・ポータブル版
 - 配布物への LGPL-3.0 などのライセンス全文の同梱
 
-[Unreleased]: https://github.com/myuto2490/ClipCatch/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/myuto2490/ClipCatch/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/myuto2490/ClipCatch/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/myuto2490/ClipCatch/releases/tag/v0.1.0
