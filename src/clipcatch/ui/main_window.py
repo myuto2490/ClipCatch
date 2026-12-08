@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, Qt, QTimer
+from PySide6.QtCore import QMimeData, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QContextMenuEvent,
     QDragEnterEvent,
     QDropEvent,
     QGuiApplication,
+    QKeyEvent,
     QKeySequence,
 )
 from PySide6.QtWidgets import (
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMenuBar,
     QMessageBox,
     QPushButton,
@@ -36,6 +39,7 @@ from clipcatch.core.formats import DownloadFormat, VideoQuality
 from clipcatch.core.formatters import display_path
 from clipcatch.core.i18n import tr
 from clipcatch.core.platform import IS_MACOS, IS_WINDOWS
+from clipcatch.core.queue import extract_urls
 from clipcatch.core.sources import SUPPORTED_SITES_URL
 from clipcatch.services import system
 from clipcatch.services.updates import AppRelease
@@ -44,6 +48,7 @@ from clipcatch.ui.about_dialog import AboutDialog
 from clipcatch.ui.action_bar import ActionBar
 from clipcatch.ui.log_panel import LogPanel
 from clipcatch.ui.media_card import MediaCard
+from clipcatch.ui.queue_panel import QueuePanel
 from clipcatch.ui.resources import app_icon
 from clipcatch.ui.settings_window import SettingsWindow
 from clipcatch.ui.tools_menu import ToolsButton
@@ -63,12 +68,16 @@ QUALITIES = list(VideoQuality)
 class UrlField(QLineEdit):
     """左にリンクのアイコン、右に消去ボタンを持つ大きめの入力欄。"""
 
+    multi_paste = Signal(str)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("urlField")
         self.setPlaceholderText(
-            tr("動画のページの URL を貼り付け", "Paste the URL of a video page")
+            tr("動画の URL を貼り付け（複数可）", "Paste one or more video URLs")
         )
+        # 入力欄に落とした URL も、ウインドウと同じルールでキューに振り分ける。
+        self.setAcceptDrops(False)
         self.setClearButtonEnabled(False)
         self._link = QAction(self)
         self._clear = QAction(self)
@@ -80,6 +89,35 @@ class UrlField(QLineEdit):
         self._clear.setVisible(False)
         theme.notifier().changed.connect(self._refresh_icons)
         self._refresh_icons()
+
+    def paste(self) -> None:
+        # 1 行に整形される前のクリップボードから複数の URL を拾う。
+        text = QGuiApplication.clipboard().text()
+        if not self.isReadOnly() and len(extract_urls(text)) > 1:
+            self.multi_paste.emit(text)
+        else:
+            super().paste()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.matches(QKeySequence.StandardKey.Paste) and not self.isReadOnly():
+            self.paste()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def createStandardContextMenu(self) -> QMenu:
+        menu = super().createStandardContextMenu()
+        # OS の翻訳に依存せず、標準メニューの貼り付けだけを差し替える。
+        paste = menu.findChild(QAction, "edit-paste")
+        if paste is not None:
+            paste.triggered.disconnect()
+            paste.triggered.connect(self.paste)
+        return menu
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        menu = self.createStandardContextMenu()
+        menu.exec(event.globalPos())
+        menu.deleteLater()
 
     def _refresh_icons(self) -> None:
         p = theme.current()
@@ -124,6 +162,8 @@ class MainWindow(QMainWindow):
         body.addWidget(self.url_hint)
         self.media_card = MediaCard(controller)
         body.addWidget(self.media_card)
+        self.queue_panel = QueuePanel(controller)
+        body.addWidget(self.queue_panel)
         body.addSpacing(10)
         body.addWidget(section_header(tr("保存する形式", "Format")))
         body.addWidget(self._build_format_card())
@@ -144,6 +184,7 @@ class MainWindow(QMainWindow):
             self._build_menu_bar()
 
         controller.changed.connect(self._refresh)
+        controller.queue_changed.connect(self._refresh)
         controller.alert.connect(self._show_alert)
         controller.notify.connect(self._notify)
         controller.app_update_available.connect(self._show_update)
@@ -156,7 +197,7 @@ class MainWindow(QMainWindow):
 
     def _build_header(self) -> QHBoxLayout:
         title = label(APP_NAME, "largeTitle")
-        subtitle = label(tr("動画と音声を、URL ひとつで。", "Video and audio from a single URL."))
+        subtitle = label(tr("URL から動画と音声を保存。", "Save video and audio from URLs."))
         subtitle.setObjectName("secondary")
         texts = QVBoxLayout()
         texts.setSpacing(0)
@@ -204,6 +245,7 @@ class MainWindow(QMainWindow):
         self.url_field = UrlField()
         self.url_field.textChanged.connect(self.controller.set_url)
         self.url_field.returnPressed.connect(self.controller.start_download)
+        self.url_field.multi_paste.connect(self.controller.add_urls)
         paste = QPushButton(tr("貼り付け", "Paste"))
         paste.setObjectName("large")
         paste.setToolTip(tr("クリップボードの URL を入力します", "Paste a URL from the clipboard"))
@@ -362,12 +404,11 @@ class MainWindow(QMainWindow):
         busy = c.phase.is_busy
         fmt = self.settings.format
         self.format_summary.setText(fmt.summary)
-        self.quality.setEnabled(not fmt.is_audio_only and not busy)
+        self.quality.setEnabled(not fmt.is_audio_only)
         self.quality_label.setEnabled(not fmt.is_audio_only)
-        self.format_control.setEnabled(not busy)
         self.destination.setText(display_path(self.settings.output_directory))
         self.destination.setToolTip(str(self.settings.output_directory))
-        self.act_start.setEnabled(c.can_start_download)
+        self.act_start.setEnabled(c.can_start_download or (busy and c.can_enqueue))
         self.act_cancel.setEnabled(busy)
         if self.url_field.text() != c.url_text:
             self.url_field.setText(c.url_text)
@@ -376,7 +417,22 @@ class MainWindow(QMainWindow):
     def _refresh_url_hint(self) -> None:
         c = self.controller
         p = theme.current()
-        if not c.url_text.strip():
+        count = len(c.field_urls)
+        if count > 1:
+            self.url_hint.setText(
+                tr(
+                    f"{count} 件の URL をキューに追加します。",
+                    f"{count} URLs will be added to the queue.",
+                )
+            )
+        elif c.phase.is_busy and not c.url_text.strip():
+            self.url_hint.setText(
+                tr(
+                    "ダウンロード中も URL を追加できます。順番にダウンロードします。",
+                    "You can add more URLs while downloading. They'll run in order.",
+                )
+            )
+        elif not c.url_text.strip():
             link = (
                 f'<a href="{SUPPORTED_SITES_URL}" style="color:{p.accent}; text-decoration:none">'
             )
@@ -387,17 +443,14 @@ class MainWindow(QMainWindow):
                     f"Paste a URL or drag a link onto this window. {link}Supported sites</a>",
                 )
             )
-            self.url_hint.setVisible(True)
-        elif not c.has_valid_url:
+        elif count == 0:
             self.url_hint.setText(
                 tr(
                     "http:// または https:// で始まる URL を入力してください。",
                     "Enter a URL that starts with http:// or https://.",
                 )
             )
-            self.url_hint.setVisible(True)
-        else:
-            self.url_hint.setVisible(False)
+        self.url_hint.setVisible(count != 1)
 
     def _settings_changed(self, key: str) -> None:
         if key == "format":
@@ -472,24 +525,33 @@ class MainWindow(QMainWindow):
     # MARK: - ドラッグ＆ドロップ
 
     @staticmethod
-    def _dropped_url(mime: QMimeData) -> str | None:
-        if mime.hasUrls():
-            for url in mime.urls():
-                if url.scheme() in ("http", "https"):
-                    return url.toString()
-        if mime.hasText() and system.is_web_url(mime.text()):
-            return mime.text().strip()
-        return None
+    def _dropped_urls(mime: QMimeData) -> list[str]:
+        # URL リストとテキストの両方を持つドロップは、URL リストを優先する。
+        urls = [
+            url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+            for url in mime.urls()
+            if url.isValid() and url.scheme() in ("http", "https") and url.host()
+        ]
+        if urls:
+            return list(dict.fromkeys(urls))
+        text = mime.text().strip()
+        if system.is_web_url(text):
+            return [text]
+        return [url for url in extract_urls(text) if system.is_web_url(url)]
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if not self.controller.phase.is_busy and self._dropped_url(event.mimeData()):
+        if self._dropped_urls(event.mimeData()):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        url = self._dropped_url(event.mimeData())
-        if url:
-            self.controller.set_url(url)
-            event.acceptProposedAction()
+        urls = self._dropped_urls(event.mimeData())
+        if not urls:
+            return
+        if len(urls) == 1 and not self.controller.phase.is_busy:
+            self.controller.set_url(urls[0])
+        else:
+            self.controller.add_urls("\n".join(urls))
+        event.acceptProposedAction()
 
     # MARK: - ウインドウの位置
 
