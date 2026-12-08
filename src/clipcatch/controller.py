@@ -19,6 +19,7 @@ from clipcatch.core.models import (
     Phase,
     TransferProgress,
 )
+from clipcatch.core.queue import DownloadQueue, QueueItem, QueueOptions, QueueStatus, extract_urls
 from clipcatch.services import system, updates
 from clipcatch.services.engine import DownloadEngine
 from clipcatch.services.inspection import fetch_metadata, inspect_file
@@ -33,6 +34,7 @@ METADATA_DELAY_MS = 600
 class AppController(QObject):
     changed = Signal()  # 画面の状態が変わった
     metadata_changed = Signal()
+    queue_changed = Signal()  # ダウンロード待ちの列が変わった
     log_appended = Signal(object)  # LogEntry
     log_cleared = Signal()
     alert = Signal(str, str)  # (title, message)
@@ -58,6 +60,14 @@ class AppController(QObject):
         self.log: deque[LogEntry] = deque(maxlen=LOG_LIMIT)
         self._last_auto_pasted: str | None = None
         self._metadata_task: ProcessTask | None = None
+        self.queue = DownloadQueue()
+        self._current: QueueItem | None = None
+        self._stop_after_current = False
+        # 1 回の「ダウンロード」で続けて処理した件数（完了の知らせとステータスに使う）
+        self._run_started = 0
+        self._run_failed = 0
+        self._run_titles: list[str] = []
+        self._run_last_error: str | None = None
 
         self._metadata_timer = QTimer(self)
         self._metadata_timer.setSingleShot(True)
@@ -95,12 +105,45 @@ class AppController(QObject):
     # MARK: - 状態
 
     @property
+    def field_urls(self) -> list[str]:
+        """入力欄にある URL。1 つの URL だけならそれを、文章や複数行なら中の URL を全部返す。"""
+        text = self.url_text.strip()
+        if system.is_web_url(text):
+            return [text]
+        return [url for url in extract_urls(text) if system.is_web_url(url)]
+
+    @property
     def has_valid_url(self) -> bool:
-        return system.is_web_url(self.url_text)
+        return bool(self.field_urls)
+
+    @property
+    def _single_url(self) -> str | None:
+        """入力欄がちょうど 1 つの URL のとき、それを返す（動画情報のプレビュー用）。"""
+        text = self.url_text.strip()
+        return text if system.is_web_url(text) else None
 
     @property
     def can_start_download(self) -> bool:
-        return self.has_valid_url and not self.phase.is_busy and self.toolchain.ytdlp.ready
+        """待機中に「ダウンロード」を押せるか。入力欄か列のどちらかに URL があればよい。"""
+        return (
+            not self.phase.is_busy
+            and self.toolchain.ytdlp.ready
+            # 入力欄に URL でない文字が残っているときは、待ちがあっても先に直してもらう
+            and (self.has_valid_url or (not self.url_text.strip() and bool(self.queue.waiting)))
+        )
+
+    @property
+    def can_enqueue(self) -> bool:
+        """入力欄の URL を列に足せるか。ダウンロード中でも足せる。"""
+        return self.has_valid_url
+
+    @property
+    def queue_position(self) -> tuple[int, int] | None:
+        """続けて処理している最中の「何件目 / 全体」。1 件だけのときは None。"""
+        if not self.phase.is_busy or self._current is None:
+            return None
+        total = self._run_started + len(self.queue.waiting)
+        return (self._run_started, total) if total > 1 else None
 
     @property
     def progress_fraction(self) -> float | None:
@@ -135,7 +178,8 @@ class AppController(QObject):
 
     def auto_paste_if_appropriate(self) -> bool:
         """アプリが前面に来たとき、クリップボードの URL を入力欄に入れる。"""
-        if not self.settings.auto_paste_url or self.url_text or self.phase.is_busy:
+        # ダウンロード中でも入れておけば、次の分としてそのまま列に足せる
+        if not self.settings.auto_paste_url or self.url_text:
             return False
         clipboard = system.clipboard_text()
         if clipboard == self._last_auto_pasted or not system.is_web_url(clipboard):
@@ -151,6 +195,9 @@ class AppController(QObject):
                 tr("クリップボードが空です", "The clipboard is empty"),
                 tr("コピーした URL が見つかりませんでした。", "Copy a video URL and try again."),
             )
+            return
+        if len(extract_urls(clipboard)) > 1:
+            self.add_urls(clipboard)
             return
         self.set_url(clipboard)
 
@@ -168,18 +215,18 @@ class AppController(QObject):
         self._cancel_metadata()
         self.media_info = None
         self.metadata_error = None
-        self.is_loading_metadata = self.has_valid_url and self.toolchain.ytdlp.ready
+        self.is_loading_metadata = self._single_url is not None and self.toolchain.ytdlp.ready
         if self.is_loading_metadata:
             self._metadata_timer.start()
         self.metadata_changed.emit()
 
     def _fetch_metadata(self) -> None:
         executable = self.toolchain.ytdlp.path
-        if executable is None or not self.has_valid_url:
+        target = self._single_url
+        if executable is None or target is None:
             self.is_loading_metadata = False
             self.metadata_changed.emit()
             return
-        target = self.url_text.strip()
 
         def done(info: MediaInfo | None, error: str | None) -> None:
             if target != self.url_text.strip():
@@ -208,7 +255,7 @@ class AppController(QObject):
         # yt-dlp の準備が整う前に入力された URL のプレビューを取り直す
         if (
             self.toolchain.ytdlp.ready
-            and self.has_valid_url
+            and self._single_url is not None
             and self.media_info is None
             and self.metadata_error is None
             and not self.is_loading_metadata
@@ -231,13 +278,96 @@ class AppController(QObject):
             return
         system.open_folder(directory)
 
+    # MARK: - ダウンロード待ちの列
+
+    def _current_options(self) -> QueueOptions:
+        return QueueOptions(
+            format=self.settings.format,
+            quality=self.settings.quality,
+            output_directory=self.settings.output_directory,
+        )
+
+    def add_urls(self, text: str | None = None) -> int:
+        """URL を列に足す。`text` を省くと入力欄の URL を足し、入力欄を空にする。
+
+        ダウンロード中なら今の分が終わったあとに続けて処理する。足した件数を返す。
+        """
+        from_field = text is None
+        if from_field:
+            urls = self.field_urls
+        else:
+            urls = [url for url in extract_urls(text) if system.is_web_url(url)]
+        if not urls:
+            self.alert.emit(
+                tr("URL を確認してください", "Check the URL"),
+                tr(
+                    "http:// または https:// で始まる URL を入力してください。",
+                    "Enter a URL that starts with http:// or https://.",
+                ),
+            )
+            return 0
+
+        # 入力欄でプレビュー済みの動画なら、列にもタイトルで出す
+        title = None
+        if len(urls) == 1 and self.media_info is not None and urls[0] == self._single_url:
+            title = self.media_info.title
+        added = self.queue.add(urls, self._current_options(), title=title)
+        skipped = len(urls) - len(added)
+        if added:
+            self.append_log(
+                tr(f"キューに追加: {len(added)} 件", f"Added to queue: {len(added)}"),
+                LogLevel.DETAIL,
+            )
+        if skipped:
+            self.append_log(
+                tr(
+                    f"すでにキューにある {skipped} 件は飛ばしました。",
+                    f"Skipped {skipped} already in the queue.",
+                ),
+                LogLevel.WARNING,
+            )
+        if from_field:
+            self.set_url("")
+        self.queue_changed.emit()
+        self.changed.emit()
+        return len(added)
+
+    def remove_from_queue(self, item_id: int) -> None:
+        if self.queue.remove(item_id):
+            self.queue_changed.emit()
+            self.changed.emit()
+
+    def retry_queue_item(self, item_id: int) -> None:
+        """失敗・キャンセルしたものを待ちに戻す。待機中ならそのまま始める。"""
+        if not self.queue.retry(item_id):
+            return
+        self.queue_changed.emit()
+        self.changed.emit()
+        if not self.phase.is_busy:
+            self.start_download()
+
+    def clear_finished_queue(self) -> None:
+        if self.queue.clear_finished():
+            self.queue_changed.emit()
+            self.changed.emit()
+
+    def clear_waiting_queue(self) -> None:
+        if self.queue.clear_waiting():
+            self.queue_changed.emit()
+            self.changed.emit()
+
     # MARK: - ダウンロード
 
     def start_download(self) -> None:
+        """入力欄の URL を列に足し、待機中なら列の先頭から順にダウンロードする。
+
+        ダウンロード中に呼ばれたら、列に足すだけにする（今の分のあとに続けて処理される）。
+        """
         if self.phase.is_busy:
+            if self.has_valid_url:
+                self.add_urls()
             return
-        executable = self.toolchain.ytdlp.path
-        if not self.toolchain.ytdlp.ready or executable is None:
+        if not self.toolchain.ytdlp.ready or self.toolchain.ytdlp.path is None:
             self.alert.emit(
                 tr("yt-dlp を準備できていません", "yt-dlp isn't ready"),
                 tr(
@@ -246,7 +376,9 @@ class AppController(QObject):
                 ),
             )
             return
-        if not self.has_valid_url:
+        if self.has_valid_url:
+            self.add_urls()
+        elif self.url_text.strip() or not self.queue.waiting:
             self.alert.emit(
                 tr("URL を確認してください", "Check the URL"),
                 tr(
@@ -255,16 +387,42 @@ class AppController(QObject):
                 ),
             )
             return
-        target = self.url_text.strip()
+        if not self.queue.waiting:
+            return  # すべて列に入っていた URL だった
+
+        self._stop_after_current = False
+        self._run_started = 0
+        self._run_failed = 0
+        self._run_titles = []
+        self._run_last_error = None
+        self.last_saved_file = None
+        self._start_next()
+
+    def _start_next(self) -> None:
+        executable = self.toolchain.ytdlp.path
+        item = self.queue.take_next() if executable is not None else None
+        if item is None:
+            self._finish_run()
+            return
+        self._current = item
+        self._run_started += 1
         settings = self.settings
-        output = settings.output_directory
+        options = item.options
+        target = item.url
+        self.playlist_position = None
+        self.progress = TransferProgress()
+        self.phase = Phase.PREPARING
+        self.status_text = tr("動画情報を取得中…", "Fetching video info…")
+        self.queue_changed.emit()
+
         try:
-            output.mkdir(parents=True, exist_ok=True)
+            options.output_directory.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self.alert.emit(tr("保存先を作成できません", "Can't create the folder"), str(exc))
+            self.append_log(tr(f"開始: {target}", f"Start: {target}"), LogLevel.DETAIL)
+            self._on_failed(tr(f"保存先を作成できません: {exc}", f"Can't create the folder: {exc}"))
             return
 
-        if settings.format.requires_ffmpeg and not self.toolchain.ffmpeg.ready:
+        if options.format.requires_ffmpeg and not self.toolchain.ffmpeg.ready:
             self.append_log(
                 tr(
                     "ffmpeg なしで続行します。結合や MP3 変換に失敗する場合があります。",
@@ -293,19 +451,14 @@ class AppController(QObject):
                 LogLevel.WARNING,
             )
 
-        self.last_saved_file = None
-        self.playlist_position = None
-        self.progress = TransferProgress()
-        self.phase = Phase.PREPARING
-        self.status_text = tr("動画情報を取得中…", "Fetching video info…")
         self.append_log(tr(f"開始: {target}", f"Start: {target}"), LogLevel.DETAIL)
         self.changed.emit()
 
         request = ytdlp.DownloadRequest(
             url=target,
-            output_directory=output,
-            format=settings.format,
-            quality=settings.quality,
+            output_directory=options.output_directory,
+            format=options.format,
+            quality=options.quality,
             ffmpeg=self.toolchain.ffmpeg.path if self.toolchain.ffmpeg.ready else None,
             aria2c=aria2c,
             cookie_browser=settings.cookie_browser,
@@ -316,8 +469,10 @@ class AppController(QObject):
         self.engine.start(request, executable)
 
     def cancel_download(self) -> None:
+        """今の分を中止し、列の続きも止める（待ちの分は残すので、もう一度押せば再開できる）。"""
         if not self.phase.is_busy:
             return
+        self._stop_after_current = True
         self.append_log(tr("キャンセルしています…", "Cancelling…"), LogLevel.WARNING)
         self.engine.cancel()
 
@@ -335,9 +490,6 @@ class AppController(QObject):
         self.changed.emit()
 
     def _on_finished(self, results: list[DownloadResult]) -> None:
-        self.phase = Phase.FINISHED
-        self.progress.fraction = 1.0
-        self.status_text = tr("完了", "Done")
         for result in results:
             self.append_log(tr(f"完了: {result.title}", f"Done: {result.title}"), LogLevel.SUCCESS)
             details = []
@@ -354,21 +506,18 @@ class AppController(QObject):
                 self.last_saved_file = path
                 self.append_log(tr(f"保存先: {path}", f"Saved to: {path}"), LogLevel.DETAIL)
                 self._verify_integrity(path)
-        self.changed.emit()
 
-        title = (
-            results[-1].title
-            if len(results) == 1
-            else tr(f"{len(results)} 件", f"{len(results)} items")
-        )
-        self.notify.emit(tr("ダウンロードが完了しました", "Download complete"), title)
-        if self.settings.reveal_when_done:
-            self.reveal_output()
+        item = self._current
+        if item is not None:
+            item.status = QueueStatus.DONE
+            if len(results) == 1:
+                item.title = results[0].title
+            elif item.title is None:
+                item.title = tr(f"{len(results)} 件", f"{len(results)} items")
+        self._run_titles.extend(r.title for r in results)
+        self._advance()
 
     def _on_failed(self, message: str) -> None:
-        self.phase = Phase.FAILED
-        self.progress = TransferProgress()
-        self.status_text = tr("エラー", "Error")
         self.append_log(message, LogLevel.ERROR)
         self.append_log(
             tr(
@@ -377,17 +526,77 @@ class AppController(QObject):
             ),
             LogLevel.DETAIL,
         )
-        self.changed.emit()
-        self.notify.emit(tr("ダウンロードできませんでした", "Download failed"), message)
+        if self._current is not None:
+            self._current.status = QueueStatus.FAILED
+            self._current.error = message
+        self._run_failed += 1
+        self._run_last_error = message
+        self._advance()
 
     def _on_cancelled(self) -> None:
+        if self._current is not None:
+            self._current.status = QueueStatus.CANCELLED
+        self._current = None
         self.phase = Phase.CANCELLED
         self.progress = TransferProgress()
         self.status_text = tr("キャンセルしました", "Cancelled")
         self.append_log(
             tr("ダウンロードをキャンセルしました。", "Download cancelled."), LogLevel.WARNING
         )
+        self.queue_changed.emit()
         self.changed.emit()
+
+    def _advance(self) -> None:
+        """1 件終わったら、待ちがあれば続けて始め、無ければまとめて知らせる。"""
+        self._current = None
+        self.queue_changed.emit()
+        if self.queue.waiting and not self._stop_after_current:
+            self._start_next()
+            return
+        self._finish_run()
+
+    def _finish_run(self) -> None:
+        started, failed = self._run_started, self._run_failed
+        succeeded = started - failed
+        if failed == 0:
+            self.phase = Phase.FINISHED
+            self.progress.fraction = 1.0
+            self.status_text = (
+                tr("完了", "Done")
+                if started <= 1
+                else tr(f"{started} 件すべて完了", f"All {started} done")
+            )
+        else:
+            self.phase = Phase.FAILED
+            self.progress = TransferProgress()
+            self.status_text = (
+                tr("エラー", "Error")
+                if started <= 1
+                else tr(f"{started} 件中 {failed} 件が失敗", f"{failed} of {started} failed")
+            )
+        self.changed.emit()
+
+        if failed and started <= 1:
+            self.notify.emit(
+                tr("ダウンロードできませんでした", "Download failed"), self._run_last_error or ""
+            )
+            return
+        if failed:
+            self.notify.emit(
+                tr("一部のダウンロードに失敗しました", "Some downloads failed"),
+                tr(
+                    f"{succeeded} 件完了・{failed} 件失敗",
+                    f"{succeeded} done, {failed} failed",
+                ),
+            )
+        else:
+            titles = self._run_titles
+            title = (
+                titles[-1] if len(titles) == 1 else tr(f"{len(titles)} 件", f"{len(titles)} items")
+            )
+            self.notify.emit(tr("ダウンロードが完了しました", "Download complete"), title)
+        if succeeded and self.settings.reveal_when_done:
+            self.reveal_output()
 
     def _verify_integrity(self, file: Path) -> None:
         """完成したファイルの映像が途中で尽きていないか確かめ、おかしければ知らせる。
