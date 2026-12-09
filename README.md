@@ -180,7 +180,7 @@ Developer ID で署名・公証する場合は `MACOS_SIGN_IDENTITY` と `MACOS_
 ### リリース
 
 1. `src/clipcatch/__init__.py` の `__version__` と [CHANGELOG.md](CHANGELOG.md) を更新する
-2. `v<バージョン>` のタグを push する（例: `git tag -a v0.2.0 -m "ClipCatch 0.2.0" && git push origin v0.2.0`）
+2. `v<バージョン>` のタグを push する（例: `git tag -a v0.2.1 -m "ClipCatch 0.2.1" && git push origin v0.2.1`）
 3. GitHub Actions が Apple シリコン・Intel・Windows 向けの配布物を作り、起動確認が通ればリリースを公開する
 
 リリースは所有者本人の名前で作るため、GitHub の自動トークンではなく所有者の個人用アクセストークンを使います。
