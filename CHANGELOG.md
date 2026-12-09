@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-09
+
+### Fixed
+
+- bilibili の動画が「status=567」「403」で必ず失敗していた。配信サーバーが範囲指定のない取得を
+  拒むようになったため、範囲を区切って取得するようにした（bilibili では aria2c を使わない）
+- ダウンロード失敗時の案内を原因に合わせた内容に。Safari の Cookie を読めないときは
+  フルディスクアクセスの設定方法を案内する
+
 ## [0.2.0] - 2026-12-08
 
 ### Added
@@ -44,6 +53,7 @@
 - macOS 用 .dmg（Apple シリコン / Intel）と Windows 用インストーラ・ポータブル版
 - 配布物への LGPL-3.0 などのライセンス全文の同梱
 
-[Unreleased]: https://github.com/myuto2490/ClipCatch/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/myuto2490/ClipCatch/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/myuto2490/ClipCatch/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/myuto2490/ClipCatch/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/myuto2490/ClipCatch/releases/tag/v0.1.0
