@@ -68,6 +68,23 @@ class TestDownloadArguments:
         assert downloaders == [str(Path("/opt/bin/aria2c")), "dash,m3u8:native"]
         assert option_value(args, "--downloader-args") == "aria2c:--summary-interval=1"
 
+    def test_bilibili_uses_range_requests(self):
+        args = ytdlp.download_arguments(make_request(url="https://www.bilibili.com/video/BV1x"))
+        assert option_value(args, "--http-chunk-size") == ytdlp.RANGE_CHUNK_SIZE
+
+    def test_bilibili_skips_aria2c(self):
+        args = ytdlp.download_arguments(
+            make_request(url="https://b23.tv/abc", aria2c=Path("/opt/bin/aria2c"))
+        )
+        assert option_value(args, "--http-chunk-size") == ytdlp.RANGE_CHUNK_SIZE
+        assert "--downloader" not in args
+        assert "--downloader-args" not in args
+
+    def test_other_sites_skip_range_requests(self):
+        args = ytdlp.download_arguments(make_request(aria2c=Path("/opt/bin/aria2c")))
+        assert "--http-chunk-size" not in args
+        assert "--downloader" in args
+
     def test_ffmpeg_location_is_directory(self):
         args = ytdlp.download_arguments(make_request(ffmpeg=Path("/opt/bin/ffmpeg")))
         assert option_value(args, "--ffmpeg-location") == str(Path("/opt/bin"))
@@ -289,5 +306,23 @@ class TestMetadata:
         ("not a url", False),
     ],
 )
-def test_single_stream_site(url, expected):
-    assert ytdlp.is_single_stream_site(url) is expected
+def test_needs_range_requests(url, expected):
+    assert ytdlp.needs_range_requests(url) is expected
+
+
+@pytest.mark.parametrize(
+    ("message", "keyword"),
+    [
+        (
+            "[Errno 1] Operation not permitted: '/Users/a/Library/Containers/"
+            "com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies'",
+            "Full Disk Access",
+        ),
+        ('could not find chrome cookies database in "/x"', "installed"),
+        ("aria2c exited with code 22", "refused"),
+        ("unable to download video data: HTTP Error 403: Forbidden", "refused"),
+        ("Unsupported URL: https://example.com", "publicly available"),
+    ],
+)
+def test_failure_hint(message, keyword):
+    assert keyword in ytdlp.failure_hint(message)

@@ -23,8 +23,10 @@ RESULT_MARKER = "@@CCRESULT@@"
 # フィールド区切り（ASCII の Unit Separator）。タイトルやパスと衝突しない。
 SEPARATOR = "\x1f"
 
-# 単一ファイルで配信し、内蔵ダウンローダだと接続 1 本になるサイト。
-SINGLE_STREAM_HOSTS = ("bilibili.com", "bilibili.tv", "b23.tv")
+# 配信サーバーが Range ヘッダーの無い GET を拒むサイト（bilibili は 567 か 403 を返す）。
+RANGE_ONLY_HOSTS = ("bilibili.com", "bilibili.tv", "b23.tv")
+# 内蔵ダウンローダに範囲リクエストで取らせるときの 1 回分の大きさ。
+RANGE_CHUNK_SIZE = "10M"
 
 
 @dataclass
@@ -104,11 +106,15 @@ def download_arguments(request: DownloadRequest) -> list[str]:
     if not request.use_user_config:
         # 既定では利用者の yt-dlp 設定ファイルに左右されないようにする
         args.append("--ignore-config")
-    if request.aria2c:
-        # 単一ファイルで配信するサイト（bilibili など）では内蔵ダウンローダが
-        # 1 接続しか張らず、接続あたりの帯域制限をまともに受ける。aria2c なら
-        # 範囲リクエストで分割して同時に取れる。分割数は yt-dlp が既定で
-        # -x16 -j16 -s16 を渡すので指定しない。
+    if needs_range_requests(request.url):
+        # 内蔵ダウンローダは既定で Range を付けずに丸ごと GET するので、
+        # 一定の大きさずつ範囲指定で取らせる。aria2c は最初の 1 本を Range 無しで
+        # 張るうえ、Range ヘッダーを足すと分割した各接続の範囲まで上書きされて
+        # 壊れるため、このサイトでは使わない。
+        args += ["--http-chunk-size", RANGE_CHUNK_SIZE]
+    elif request.aria2c:
+        # 単一ファイルを範囲リクエストで分割して同時に取る。分割数は yt-dlp が
+        # 既定で -x16 -j16 -s16 を渡すので指定しない。
         #
         # 断片(DASH/HLS)形式だけは必ず内蔵ダウンローダに戻す。yt-dlp の Aria2cFD は
         # 断片を取りこぼしても黙って読み飛ばし、映像が途中で尽きたファイルを
@@ -166,12 +172,52 @@ def last_error_line(stderr: str) -> str | None:
     return None
 
 
-def is_single_stream_site(url: str) -> bool:
+def _host_matches(url: str, hosts: tuple[str, ...]) -> bool:
     match = re.match(r"^[a-z][a-z0-9+.-]*://([^/?#:]+)", url.strip(), re.IGNORECASE)
     if not match:
         return False
     host = match.group(1).lower()
-    return any(host == h or host.endswith("." + h) for h in SINGLE_STREAM_HOSTS)
+    return any(host == h or host.endswith("." + h) for h in hosts)
+
+
+def needs_range_requests(url: str) -> bool:
+    """範囲指定でしか配信を受け付けず、aria2c を使えないサイトか。"""
+    return _host_matches(url, RANGE_ONLY_HOSTS)
+
+
+def failure_hint(message: str) -> str:
+    """失敗の内容に合わせて、利用者が次に何をすればよいかを返す。"""
+    lowered = message.lower()
+    if "cookies" in lowered and (
+        "operation not permitted" in lowered or "permission denied" in lowered
+    ):
+        return tr(
+            "ブラウザの Cookie を読む権限がありません。Safari の Cookie を使うには、"
+            "システム設定 → プライバシーとセキュリティ → フルディスクアクセスで "
+            "ClipCatch を許可してください。または設定で Cookie の取得元を"
+            "別のブラウザにしてください。",
+            "ClipCatch can't read the browser's cookies. To use Safari's cookies, allow "
+            "ClipCatch in System Settings → Privacy & Security → Full Disk Access, "
+            "or choose another browser for cookies in Settings.",
+        )
+    if "could not find" in lowered and "cookies database" in lowered:
+        return tr(
+            "Cookie を読めませんでした。設定で選んだブラウザが入っていて、"
+            "一度起動したことがあるか確認してください。",
+            "Couldn't read the cookies. Make sure the browser chosen in Settings "
+            "is installed and has been opened at least once.",
+        )
+    if re.search(r"\b(403|567)\b|aria2c exited", lowered):
+        return tr(
+            "配信サーバーに拒否されました。時間をおいて試すか、設定で"
+            "「aria2c で高速ダウンロード」を切って試してください。",
+            "The server refused the download. Try again later, or turn off "
+            '"Faster downloads with aria2c" in Settings.',
+        )
+    return tr(
+        "URL が正しいか、動画が公開されているか確認してください。",
+        "Check that the URL is correct and the video is publicly available.",
+    )
 
 
 # MARK: - 出力の解釈
