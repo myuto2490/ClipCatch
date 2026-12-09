@@ -432,6 +432,15 @@ class AppController(QObject):
             )
 
         aria2c = self.toolchain.aria2c.path if settings.accelerate_with_aria2c else None
+        if aria2c is not None and ytdlp.needs_range_requests(target):
+            aria2c = None
+            self.append_log(
+                tr(
+                    "このサイトは aria2c に対応していないため、内蔵ダウンローダで取得します。",
+                    "This site doesn't work with aria2c, so the built-in downloader is used.",
+                ),
+                LogLevel.DETAIL,
+            )
         if aria2c is not None:
             self.append_log(
                 tr(
@@ -439,16 +448,6 @@ class AppController(QObject):
                     "Using aria2c with multiple connections.",
                 ),
                 LogLevel.DETAIL,
-            )
-        elif settings.accelerate_with_aria2c and ytdlp.is_single_stream_site(target):
-            self.append_log(
-                tr(
-                    "このサイトは 1 本の接続でしか取得できず、時間がかかることがあります。"
-                    "aria2c を入れると多重接続で高速化できます。",
-                    "This site serves a single stream and may be slow. "
-                    "Installing aria2c lets ClipCatch use multiple connections.",
-                ),
-                LogLevel.WARNING,
             )
 
         self.append_log(tr(f"開始: {target}", f"Start: {target}"), LogLevel.DETAIL)
@@ -519,13 +518,7 @@ class AppController(QObject):
 
     def _on_failed(self, message: str) -> None:
         self.append_log(message, LogLevel.ERROR)
-        self.append_log(
-            tr(
-                "URL が正しいか、動画が公開されているか確認してください。",
-                "Check that the URL is correct and the video is publicly available.",
-            ),
-            LogLevel.DETAIL,
-        )
+        self.append_log(ytdlp.failure_hint(message), LogLevel.DETAIL)
         if self._current is not None:
             self._current.status = QueueStatus.FAILED
             self._current.error = message
