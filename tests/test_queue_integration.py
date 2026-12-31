@@ -79,3 +79,36 @@ if url == failing:
     ]
     assert controller.phase is Phase.FAILED
     assert notifications == [("Some downloads failed", "2 done, 1 failed")]
+
+
+def test_dropped_connection_resumes_with_real_process(qapp, wait_for, tmp_path, monkeypatch):
+    """1 回目だけ通信が切れた yt-dlp を起動し直し、1 件の成功として終わる。"""
+    attempts = tmp_path / "attempts.txt"
+    settings = Settings(QSettings(str(tmp_path / "retry.ini"), QSettings.Format.IniFormat))
+    settings.output_directory = tmp_path
+    controller = AppController(settings)
+    controller.retry_delays_ms = (0,)
+    controller.toolchain.ytdlp = ToolStatus(ToolState.READY, Path(sys.executable))
+    program = """
+import sys
+from pathlib import Path
+
+attempts = Path(sys.argv[1])
+first = not attempts.exists()
+with attempts.open("a") as log:
+    print("run", file=log)
+if first:
+    sys.exit(
+        "ERROR: unable to download video data: ('Connection aborted.', "
+        "ConnectionResetError(54, 'Connection reset by peer'))"
+    )
+"""
+    monkeypatch.setattr(
+        ytdlp, "download_arguments", lambda _request: ["-c", program, str(attempts)]
+    )
+    controller.set_url("https://example.com/long")
+    controller.start_download()
+    wait_for(lambda: not controller.phase.is_busy)
+    assert attempts.read_text().splitlines() == ["run", "run"]
+    assert controller.phase is Phase.FINISHED
+    assert [item.status for item in controller.queue.items] == [QueueStatus.DONE]

@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-31
+
+### Fixed
+
+- 長い動画で、映像のあと音声に移るところで通信が切れると、それだけで失敗になっていた。
+  通信が切れたときは少し待って自動で続きから再試行する（最大 3 回）。それでも失敗したときは、
+  URL の確認ではなく、時間をおいた再試行を案内する
+
 ## [0.2.1] - 2026-12-09
 
 ### Fixed
@@ -53,7 +61,8 @@
 - macOS 用 .dmg（Apple シリコン / Intel）と Windows 用インストーラ・ポータブル版
 - 配布物への LGPL-3.0 などのライセンス全文の同梱
 
-[Unreleased]: https://github.com/myuto2490/ClipCatch/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/myuto2490/ClipCatch/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/myuto2490/ClipCatch/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/myuto2490/ClipCatch/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/myuto2490/ClipCatch/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/myuto2490/ClipCatch/releases/tag/v0.1.0
