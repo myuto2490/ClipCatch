@@ -3,11 +3,16 @@
 from pathlib import Path
 
 import pytest
+from PySide6.QtTest import QTest
 
 from clipcatch.core.formats import DownloadFormat, VideoQuality
 from clipcatch.core.models import DownloadResult, Phase
 from clipcatch.core.queue import DownloadQueue, QueueOptions, QueueStatus, extract_urls
 
+DROPPED = (
+    "unable to download video data: ('Connection aborted.', "
+    "ConnectionResetError(54, 'Connection reset by peer'))"
+)
 OPTIONS = QueueOptions(DownloadFormat.MP4, VideoQuality.UNLIMITED, Path("/tmp/out"))
 
 
@@ -218,6 +223,57 @@ class TestControllerQueue:
         c.retry_queue_item(item.id)  # 待機中なのですぐ始まる
         assert c.started[-1].url == "https://a.example/1"
         assert item.status is QueueStatus.ACTIVE
+
+    def test_dropped_connection_retries_same_item(self, controller, wait_for):
+        c = controller
+        c.retry_delays_ms = (0, 0, 0)
+        c.add_urls("https://a.example/1 https://b.example/2")
+        c.start_download()
+        c.engine.failed.emit(DROPPED)
+        first = c.queue.items[0]
+        assert c.phase.is_busy and first.status is QueueStatus.ACTIVE  # 失敗扱いにしない
+        wait_for(lambda: len(c.started) == 2)
+        finish(c, "A")
+        finish(c, "B")
+        # 順番は変わらず、件数にも失敗にも数えない
+        assert [r.url for r in c.started] == [
+            "https://a.example/1",
+            "https://a.example/1",
+            "https://b.example/2",
+        ]
+        assert [i.url for i in c.queue.items] == ["https://a.example/1", "https://b.example/2"]
+        assert c.status_text == "All 2 done"
+        assert c.notices == [("Download complete", "2 items")]
+
+    def test_dropped_connection_gives_up_and_moves_on(self, controller, wait_for):
+        c = controller
+        c.retry_delays_ms = (0, 0)
+        c.add_urls("https://a.example/1 https://b.example/2")
+        c.start_download()
+        for attempt in (2, 3):
+            c.engine.failed.emit(DROPPED)
+            wait_for(lambda n=attempt: len(c.started) == n)
+        c.engine.failed.emit(DROPPED)
+        assert c.queue.items[0].status is QueueStatus.FAILED
+        assert c.started[-1].url == "https://b.example/2"
+        c.engine.failed.emit(DROPPED)  # 回数は 1 件ごとに数え直す
+        wait_for(lambda: len(c.started) == 5)
+        finish(c)
+        assert c.status_text == "1 of 2 failed"
+
+    def test_cancel_while_waiting_to_retry(self, controller, qapp):
+        c = controller
+        # 待っている間は yt-dlp が動いていないので、本物の cancel は何も知らせない
+        c.engine.cancel = lambda: None
+        c.retry_delays_ms = (20,)
+        c.add_urls("https://a.example/1 https://b.example/2")
+        c.start_download()
+        c.engine.failed.emit(DROPPED)
+        c.cancel_download()
+        assert c.phase is Phase.CANCELLED
+        assert [i.status for i in c.queue.items] == [QueueStatus.CANCELLED, QueueStatus.WAITING]
+        QTest.qWait(60)
+        assert len(c.started) == 1  # あとから勝手に再開しない
 
     def test_duplicates_and_invalid_input(self, controller):
         c = controller
