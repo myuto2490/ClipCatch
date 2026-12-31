@@ -322,7 +322,43 @@ def test_needs_range_requests(url, expected):
         ("aria2c exited with code 22", "refused"),
         ("unable to download video data: HTTP Error 403: Forbidden", "refused"),
         ("Unsupported URL: https://example.com", "publicly available"),
+        (
+            "unable to download video data: ('Connection aborted.', "
+            "ConnectionResetError(54, 'Connection reset by peer'))",
+            "connection was lost",
+        ),
     ],
 )
 def test_failure_hint(message, keyword):
     assert keyword in ytdlp.failure_hint(message)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        # TVer で、映像のあと音声の一覧を取りに行くところで実際に出たもの
+        (
+            "unable to download video data: ('Connection aborted.', "
+            "ConnectionResetError(54, 'Connection reset by peer'))",
+            True,
+        ),
+        # Windows では OS のエラー文が日本語になる
+        (
+            "unable to download video data: ('Connection aborted.', ConnectionResetError(10054, "
+            "'既存の接続はリモート ホストに強制的に切断されました。', None, 10054, None))",
+            True,
+        ),
+        ("The read operation timed out", True),
+        ("Remote end closed connection without response", True),
+        ("IncompleteRead(12 bytes read, 34 more expected)", True),
+        ("unable to download video data: HTTP Error 503: Service Unavailable", True),
+        ("unable to download video data: HTTP Error 403: Forbidden", False),
+        ("HTTP Error 404: Not Found", False),
+        ("unable to download video data: HTTP Error 567: Unknown", False),
+        ("Video unavailable", False),
+        ("Unsupported URL: https://example.com/500", False),
+        ("aria2c exited with code 22", False),
+    ],
+)
+def test_is_transient_failure(message, expected):
+    assert ytdlp.is_transient_failure(message) is expected

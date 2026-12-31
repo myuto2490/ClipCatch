@@ -185,6 +185,24 @@ def needs_range_requests(url: str) -> bool:
     return _host_matches(url, RANGE_ONLY_HOSTS)
 
 
+# 通信が一時的に切れたときの文言。OS のエラー文は言語や OS で変わる（Windows では
+# 日本語になる）ので、変わらない例外名と番号を中心に見る。
+_TRANSIENT_FAILURE = re.compile(
+    r"connection(reset|aborted|refused)error|connection (aborted|reset|broken)"
+    r"|winerror 100(53|54|60)|remotedisconnected|remote end closed|incompleteread"
+    r"|unexpected_eof|timed out|http error 50[0234]\b",
+    re.IGNORECASE,
+)
+
+
+def is_transient_failure(message: str) -> bool:
+    """もう一度試せば直る見込みのある、通信の途切れによる失敗か。
+
+    403 や非公開のように、やり直しても変わらない失敗は含めない。
+    """
+    return _TRANSIENT_FAILURE.search(message) is not None
+
+
 def failure_hint(message: str) -> str:
     """失敗の内容に合わせて、利用者が次に何をすればよいかを返す。"""
     lowered = message.lower()
@@ -213,6 +231,11 @@ def failure_hint(message: str) -> str:
             "「aria2c で高速ダウンロード」を切って試してください。",
             "The server refused the download. Try again later, or turn off "
             '"Faster downloads with aria2c" in Settings.',
+        )
+    if is_transient_failure(message):
+        return tr(
+            "通信が途中で切れました。時間をおいて「再試行」を押すと、続きから取得します。",
+            "The connection was lost. Try again later with Retry to pick up where it left off.",
         )
     return tr(
         "URL が正しいか、動画が公開されているか確認してください。",
