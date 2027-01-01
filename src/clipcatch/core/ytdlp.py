@@ -165,10 +165,15 @@ def parse_metadata(stdout: str) -> MediaInfo:
 
 
 def last_error_line(stderr: str) -> str | None:
-    """標準エラーの最後の `ERROR:` 行から本文だけを取り出す。"""
+    """標準エラーの最後の `ERROR:` 行から本文だけを取り出す。
+
+    本文の前に `\\r` が入って行が分かれることがあるので、空なら次の行を本文とみなす。
+    """
+    following = ""
     for line in reversed(stderr.splitlines()):
         if line.startswith("ERROR:"):
-            return line[len("ERROR:") :].strip()
+            return line[len("ERROR:") :].strip() or following
+        following = line.strip() or following
     return None
 
 
@@ -416,6 +421,9 @@ class OutputParser:
     last_error: str | None = None
     # aria2c の進捗行には名前が入らないので、直前の Destination 行から覚えておく。
     current_file_name: str | None = None
+    # つなぎ直しの回数を使い切ったときの行は `ERROR: \r[download] Got error: …` の形で、
+    # `\r` で分かれて届く。見出しだけが来たら、次の行と合わせて 1 つのエラーにする。
+    _error_heading: bool = False
 
     def feed(self, line: str) -> list[Event]:
         line = line.strip()
@@ -438,6 +446,13 @@ class OutputParser:
             return [ProgressEvent(aria2)]
         if _ARIA2_NOISE.match(line):
             return []
+
+        if line == "ERROR:":
+            self._error_heading = True
+            return []
+        if self._error_heading:
+            self._error_heading = False
+            line = f"ERROR: {line}"
 
         events: list[Event] = []
         if label := stage_label(line):

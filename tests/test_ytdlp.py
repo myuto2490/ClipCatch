@@ -16,6 +16,7 @@ from clipcatch.core.ytdlp import (
     ProgressEvent,
     StageEvent,
 )
+from clipcatch.services.process import LineSplitter
 
 
 @pytest.fixture(autouse=True)
@@ -290,6 +291,25 @@ class TestMetadata:
         stderr = "WARNING: a\nERROR: first\nERROR: [generic] Unsupported URL\n"
         assert ytdlp.last_error_line(stderr) == "[generic] Unsupported URL"
         assert ytdlp.last_error_line("nothing") is None
+        assert ytdlp.last_error_line("ERROR: \r[download] Got error: x\n") == (
+            "[download] Got error: x"
+        )
+
+    def test_error_split_after_heading(self):
+        # bilibili で `--retries` を使い切ったときに実際に出たもの
+        raw = (
+            'ERROR: \r[download] Got error: ("Connection broken: ConnectionResetError(54, '
+            "'Connection reset by peer')\", ConnectionResetError(54, 'Connection reset by peer'))"
+            ". Giving up after 10 retries\n"
+        )
+        parser = ytdlp.OutputParser()
+        events = []
+        LineSplitter(lambda line: events.extend(parser.feed(line))).feed(raw.encode())
+        assert [(e.level, e.message.split(":")[0]) for e in events] == [(LogLevel.ERROR, "ERROR")]
+        assert parser.last_error.startswith("[download] Got error:")
+        assert ytdlp.is_transient_failure(parser.last_error)
+        parser.feed("[download] a.m4a has already been downloaded")
+        assert parser.last_error.endswith("Giving up after 10 retries")
 
     def test_metadata_arguments(self):
         assert "--no-playlist" in ytdlp.metadata_arguments("u")
