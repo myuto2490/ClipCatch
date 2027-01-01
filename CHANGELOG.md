@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.2.3] - 2027-01-01
+
 ### Fixed
 
 - 大きい動画で通信が何度も切れると、0.2.2 の自動の再試行が働かずに失敗していた。yt-dlp の最後の
@@ -68,7 +70,8 @@
 - macOS 用 .dmg（Apple シリコン / Intel）と Windows 用インストーラ・ポータブル版
 - 配布物への LGPL-3.0 などのライセンス全文の同梱
 
-[Unreleased]: https://github.com/myuto2490/ClipCatch/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/myuto2490/ClipCatch/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/myuto2490/ClipCatch/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/myuto2490/ClipCatch/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/myuto2490/ClipCatch/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/myuto2490/ClipCatch/compare/v0.1.0...v0.2.0
