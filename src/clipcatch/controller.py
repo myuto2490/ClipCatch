@@ -31,6 +31,8 @@ LOG_LIMIT = 500
 METADATA_DELAY_MS = 600
 # 通信が切れたときに、同じ 1 件をやり直すまでの待ち時間。要素の数がやり直す回数になる。
 RETRY_DELAYS_MS = (3_000, 10_000, 30_000)
+# 前に数え直したときからこれだけ先へ進んでいれば、やり直しの回数を最初から数え直す。
+RETRY_PROGRESS_BYTES = 1024 * 1024
 
 
 class AppController(QObject):
@@ -72,7 +74,9 @@ class AppController(QObject):
         self._run_last_error: str | None = None
 
         self.retry_delays_ms: tuple[int, ...] = RETRY_DELAYS_MS
-        self._auto_retries = 0  # 今の 1 件を自動でやり直した回数
+        self._auto_retries = 0  # 今の 1 件を、先へ進めないまま自動でやり直した回数
+        self._furthest: dict[str | None, int] = {}  # 今の 1 件で、ファイルごとに届いた最大の位置
+        self._retry_base = 0  # 最後に回数を数え直したときの `_furthest` の合計
         self._retry_timer = QTimer(self)
         self._retry_timer.setSingleShot(True)
         self._retry_timer.timeout.connect(self._launch_current)
@@ -415,6 +419,8 @@ class AppController(QObject):
         self._current = item
         self._run_started += 1
         self._auto_retries = 0
+        self._furthest = {}
+        self._retry_base = 0
         self._launch_current()
 
     def _launch_current(self) -> None:
@@ -501,6 +507,8 @@ class AppController(QObject):
 
     def _on_progress(self, event: ytdlp.ProgressEvent) -> None:
         self.progress = event.progress
+        name, done = event.progress.file_name, event.progress.downloaded_bytes or 0
+        self._furthest[name] = max(self._furthest.get(name, 0), done)
         if event.playlist_index and event.playlist_count and event.playlist_count > 1:
             self.playlist_position = (event.playlist_index, event.playlist_count)
         self.phase = Phase.DOWNLOADING
@@ -546,9 +554,18 @@ class AppController(QObject):
         yt-dlp の `--retries` は断片の一覧（m3u8）の取得には効かず、長い映像のあと
         音声に移るところで切られると、それだけで全体が失敗になる。落とし終えた分は
         残っていて次の起動で使われるので、起動し直せば続きから取れる。
+
+        大きいファイルでは、進んではいても何度も切られて `--retries` を使い切る。
+        そのたびに先へ進んでいるなら回数を数え直し、進めないまま続けて失敗した
+        ときだけあきらめる。最初から取り直しになるサイトで繰り返し続けないよう、
+        取った量ではなく、これまでで一番先まで届いたかどうかで判断する。
         """
         if self._current is None or not ytdlp.is_transient_failure(message):
             return False
+        reached = sum(self._furthest.values())
+        if reached - self._retry_base >= RETRY_PROGRESS_BYTES:
+            self._auto_retries = 0
+            self._retry_base = reached
         if self._auto_retries >= len(self.retry_delays_ms):
             return False
         delay = self.retry_delays_ms[self._auto_retries]

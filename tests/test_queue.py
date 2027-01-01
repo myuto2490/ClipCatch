@@ -6,8 +6,9 @@ import pytest
 from PySide6.QtTest import QTest
 
 from clipcatch.core.formats import DownloadFormat, VideoQuality
-from clipcatch.core.models import DownloadResult, Phase
+from clipcatch.core.models import DownloadResult, Phase, TransferProgress
 from clipcatch.core.queue import DownloadQueue, QueueOptions, QueueStatus, extract_urls
+from clipcatch.core.ytdlp import ProgressEvent
 
 DROPPED = (
     "unable to download video data: ('Connection aborted.', "
@@ -260,6 +261,28 @@ class TestControllerQueue:
         wait_for(lambda: len(c.started) == 5)
         finish(c)
         assert c.status_text == "1 of 2 failed"
+
+    def test_keeps_retrying_while_progressing(self, controller, wait_for):
+        c = controller
+        c.retry_delays_ms = (0, 0)
+        c.add_urls("https://a.example/1")
+        c.start_download()
+
+        def drop_at(megabytes):
+            progress = TransferProgress(file_name="v.mp4", downloaded_bytes=megabytes * 1024**2)
+            c.engine.progress.emit(ProgressEvent(progress))
+            started = len(c.started)
+            c.engine.failed.emit(DROPPED)
+            if c.phase.is_busy:
+                wait_for(lambda: len(c.started) == started + 1)
+
+        for megabytes in range(10, 70, 10):  # 上限の 2 回を超えても、進んでいれば続ける
+            drop_at(megabytes)
+            assert c.phase.is_busy
+        drop_at(30)  # 取り直しで同じ所までしか届かないのは、進んだうちに入れない
+        drop_at(60)
+        assert not c.phase.is_busy
+        assert c.queue.items[0].status is QueueStatus.FAILED
 
     def test_cancel_while_waiting_to_retry(self, controller, qapp):
         c = controller
